@@ -12,8 +12,12 @@ FONNTE_TOKEN = os.getenv("FONNTE_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 # 2. Konfigurasi AI
-genai.configure(api_key=GEMINI_API_KEY)
-model = genai.GenerativeModel('gemini-2.5-flash')
+# Pastikan API Key valid
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
+    model = genai.GenerativeModel('gemini-2.5-flash')
+else:
+    print("Peringatan: GEMINI_API_KEY belum diatur di .env")
 
 # 3. Fungsi Kirim Pesan ke WhatsApp
 def kirim_balasan_fonnte(nomor, pesan):
@@ -21,26 +25,41 @@ def kirim_balasan_fonnte(nomor, pesan):
     headers = {"Authorization": FONNTE_TOKEN}
     payload = {"target": nomor, "message": pesan}
     try:
-        requests.post(url, headers=headers, data=payload)
+        response = requests.post(url, headers=headers, data=payload)
+        print(f"Status kirim ke {nomor}: {response.text}") # Debug log
     except Exception as e:
         print(f"Gagal kirim pesan: {e}")
 
 # 4. Fungsi Analisis Penyakit (AI)
 def analisis_kesehatan(keluhan):
+    # Prompt diperbarui dengan filter relevansi topik dan instruksi jawaban SANGAT RINGKAS
     prompt = (
-        "Anda adalah asisten medis AI profesional. Analisis keluhan berikut: "
-        f"'{keluhan}'.\n\n"
-        "Berikan jawaban dengan struktur tegas ini:\n"
-        "1. *Analisis Penularan*: [Jelaskan apakah ini MENULAR atau TIDAK, dan alasannya]\n"
-        "2. *Saran Dokter*: [Jelaskan apakah PERLU ke dokter segera atau bisa dirawat dirumah]\n"
-        "3. *Solusi & Pengobatan*: [Berikan 3 langkah penanganan medis/alami yang tepat]\n\n"
-        "Akhiri dengan disclaimer bahwa ini analisis AI."
+        "Anda adalah asisten medis AI profesional. Tugas utama Anda adalah menganalisis keluhan kesehatan.\n"
+        f"Input Pengguna: '{keluhan}'.\n\n"
+        "INSTRUKSI PENTING:\n"
+        "1. Cek Relevansi: Apakah input pengguna di atas berkaitan dengan kesehatan, gejala penyakit, atau medis?\n"
+        "   - Jika TIDAK (misalnya tentang cuaca, politik, curhat non-medis, matematika, dll), jawab PERSIS dengan kalimat ini: "
+        "'Maaf, saya tidak mengerti dengan pertanyaan Anda karena saya adalah chatbot asisten kesehatan AI.'\n"
+        "   - Jika YA (berkaitan dengan kesehatan), lanjutkan ke langkah 2.\n\n"
+        "2. Struktur Jawaban Kesehatan (Hanya jika relevan, WAJIB SINGKAT & PADAT):\n"
+        "   - *Analisis Penularan*: [Sebutkan MENULAR atau TIDAK MENULAR]. [Alasan dalam 1 kalimat singkat intinya saja].\n"
+        "   - *Solusi & Pengobatan*: [Sebutkan poin-poin inti penanganan medis/alami. Jangan berikan penjelasan panjang lebar, langsung ke tindakan].\n\n"
+        "3. Penutup: Akhiri dengan disclaimer singkat bahwa ini analisis AI.\n"
+        "4. Gaya Bahasa: Langsung pada pokok permasalahan (to-the-point)."
     )
     try:
         response = model.generate_content(prompt)
-        return response.text
-    except:
-        return "Maaf, server analisis sedang sibuk. Coba lagi nanti."
+        text = response.text
+        
+        # Logika pembatasan output di sisi Python menjadi 1000 kata (masih aman untuk jawaban pendek)
+        words = text.split()
+        if len(words) > 1000:
+            text = ' '.join(words[:1000]) + '... (jawaban dipotong karena terlalu panjang)'
+            
+        return text
+    except Exception as e:
+        print(f"Error Gemini: {e}")
+        return "Maaf, server analisis sedang sibuk atau terjadi kesalahan. Coba lagi nanti."
 
 # 5. Otak Utama (Menerima & Memproses Pesan)
 @app.route('/webhook-fonnte', methods=['POST'])
@@ -52,16 +71,23 @@ def webhook():
     nomor_pengirim = data.get('sender')
     
     # Filter Grup (Opsional: Abaikan pesan grup)
-    if data.get('isGroup'): return "Ignored", 200
+    if data.get('isGroup'): return "Ignored Group Message", 200
 
     print(f"Pesan dari {nomor_pengirim}: {pesan_masuk}")
 
     # Logika Jawaban
-    if pesan_masuk in ['halo', 'hi', 'menu', 'test']:
-        balasan = "Halo! 👋 Ceritakan sakit apa yang Anda rasakan, saya akan cek apakah sakit yang ada rasakan itu menular atau tidak dan saya akan memberikan solusi untuk sakit yang sedang anda rasakan."
+    if pesan_masuk in ['halo', 'hi', 'menu', 'test', 'p', 'selamat pagi', 'assalamualaikum']:
+        balasan = (
+            "Halo! 👋 Saya asisten kesehatan AI.\n\n"
+            "Silakan ceritakan gejala atau sakit apa yang Anda rasakan.\n"
+            "Saya akan menganalisis apakah itu menular dan memberikan solusi pengobatan.\n\n"
+            "Contoh: 'Saya demam tinggi 3 hari dan muncul bintik merah.'"
+        )
     else:
-        # Asumsikan semua pesan lain adalah keluhan kesehatan
-        kirim_balasan_fonnte(nomor_pengirim, "Sedang menganalisis gejala Anda... mohon tunggu sebentar 🩺")
+        # Kirim pesan tunggu (opsional, bisa dihapus jika ingin respon langsung tanpa notif tunggu)
+        kirim_balasan_fonnte(nomor_pengirim, "Sedang membaca pesan Anda... mohon tunggu sebentar 🩺")
+        
+        # Proses AI
         balasan = analisis_kesehatan(pesan_masuk)
 
     kirim_balasan_fonnte(nomor_pengirim, balasan)
